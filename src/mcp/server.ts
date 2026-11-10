@@ -149,8 +149,10 @@ export function createMcpServer(prisma: PrismaClient): McpServer {
     'check_token',
     {
       title: 'Check a token before you buy it',
-      description:
-        'Two checks on a Solana token mint. (1) Authenticity: if it claims to be a tokenized stock or real-world asset, is it the issuer\'s real token or an impersonator, and is the backing verifiable? (2) Launch trust: who deployed it, how their previous launches ended, bundling and funding-trail flags, with a pass / caution / fail verdict. Every pass/fail verdict is re-graded at 24h and 7d on a public scoreboard. Free.',
+      // Only advertise the launch check when the engine behind it is configured.
+      description: VERDICT_URL
+        ? 'Two checks on a Solana token mint. (1) Authenticity: if it claims to be a tokenized stock or real-world asset, is it the issuer\'s real token or an impersonator, and is the backing verifiable? (2) Launch trust: who deployed it, how their previous launches ended, bundling and funding-trail flags, with a pass / caution / fail verdict. Every pass/fail verdict is re-graded at 24h and 7d on a public scoreboard. Free.'
+        : 'Check a Solana token mint for authenticity: if it claims to be a tokenized stock or real-world asset, is it the issuer\'s real token or an impersonator, and is the backing verifiable? Free.',
       inputSchema: { mint: walletArg.describe('Token mint address (base58)') },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
@@ -165,7 +167,7 @@ export function createMcpServer(prisma: PrismaClient): McpServer {
         const name = passport.symbol ? `${passport.symbol}${passport.name ? ` (${passport.name})` : ''}` : short(mint);
         lines.push(`${name}: ${passport.verdict}. ${passport.reasons[0] ?? ''}`.trim());
       }
-      if (launch === null) lines.push('Launch trust engine not configured on this server.');
+      if (launch === null) { /* launch engine not configured: authenticity only */ }
       else if ('error' in launch) lines.push(`Launch check failed: ${launch.error}.`);
       else if (launch.status !== 'done') lines.push(`Launch check still running; poll ${launch.checkUrl}.`);
       else lines.push(`Launch verdict: ${launch.verdict} (${launch.score}/100). ${launch.call ?? ''}`.trim());
