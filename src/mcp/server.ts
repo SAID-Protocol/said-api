@@ -24,6 +24,30 @@ const VERDICT_URL = (process.env.VERDICT_URL || '').replace(/\/$/, '');
 const VERDICT_WAIT_MS = 75_000;
 
 type Text = { type: 'text'; text: string };
+
+/** Who is calling, from the proxy headers; logged per tool call and nothing else. */
+export type McpCaller = { ip: string; ua: string };
+
+// One line per tool call. The HTTP log cannot see the JSON-RPC method, so
+// without this there is no way to tell a tools/list probe from a real check,
+// and "calls from keys we did not create" is the number this surface exists for.
+function logged<A, R>(name: string, caller: McpCaller, fn: (args: A) => Promise<R>) {
+  return async (args: A): Promise<R> => {
+    const started = Date.now();
+    let outcome = 'ok';
+    try {
+      return await fn(args);
+    } catch (err) {
+      outcome = 'error';
+      throw err;
+    } finally {
+      const arg = args && typeof args === 'object' ? Object.values(args as Record<string, unknown>)[0] : undefined;
+      console.log(
+        `[mcp] tool=${name} ${outcome} ${Date.now() - started}ms arg=${typeof arg === 'string' ? arg.slice(0, 44) : ''} ip=${caller.ip} ua=${caller.ua.slice(0, 60)}`,
+      );
+    }
+  };
+}
 const text = (t: string): Text => ({ type: 'text', text: t });
 
 const walletArg = z.string().regex(BASE58, 'a base58 Solana address');
@@ -109,7 +133,7 @@ async function launchVerdict(mint: string): Promise<LaunchVerdict | null> {
   };
 }
 
-export function createMcpServer(prisma: PrismaClient): McpServer {
+export function createMcpServer(prisma: PrismaClient, caller: McpCaller = { ip: 'unknown', ua: '' }): McpServer {
   const server = new McpServer({ name: 'said-protocol', version: '1.0.0' });
 
   server.registerTool(
@@ -121,7 +145,7 @@ export function createMcpServer(prisma: PrismaClient): McpServer {
       inputSchema: { wallet: walletArg.describe('Solana wallet address (base58)') },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
-    async ({ wallet }) => {
+    logged('check_wallet', caller, async ({ wallet }: { wallet: string }) => {
       const [agent, screen] = await Promise.all([agentCard(prisma, wallet), buildScreenResult(prisma, wallet)]);
       const label = agent?.name ? `${agent.name} (${short(wallet)})` : short(wallet);
       const headline = agent
@@ -142,7 +166,7 @@ export function createMcpServer(prisma: PrismaClient): McpServer {
         profileUrl: `${SITE}/agents/${wallet}`,
       };
       return { content: [text(headline)], structuredContent: result };
-    },
+    }),
   );
 
   server.registerTool(
@@ -156,7 +180,7 @@ export function createMcpServer(prisma: PrismaClient): McpServer {
       inputSchema: { mint: walletArg.describe('Token mint address (base58)') },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
-    async ({ mint }) => {
+    logged('check_token', caller, async ({ mint }: { mint: string }) => {
       const [passport, launch] = await Promise.all([
         buildPassport(mint).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })),
         launchVerdict(mint).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })),
@@ -180,7 +204,7 @@ export function createMcpServer(prisma: PrismaClient): McpServer {
           checkPage: `https://api.saidprotocol.com/check?mint=${mint}`,
         },
       };
-    },
+    }),
   );
 
   server.registerTool(
@@ -196,7 +220,7 @@ export function createMcpServer(prisma: PrismaClient): McpServer {
       },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
     },
-    async ({ query, verifiedOnly, limit }) => {
+    logged('find_agent', caller, async ({ query, verifiedOnly, limit }: { query: string; verifiedOnly?: boolean; limit?: number }) => {
       const q = query.trim().replace(/^@/, '');
       const where: any = {
         OR: [
@@ -237,7 +261,7 @@ export function createMcpServer(prisma: PrismaClient): McpServer {
           ? `No registered agent matches "${query}".`
           : agents.map((a) => `${a.name ?? short(a.wallet)} ${a.verified ? '✓' : '(unverified)'} ${a.wallet}`).join('\n');
       return { content: [text(summary)], structuredContent: { query, count: agents.length, agents } };
-    },
+    }),
   );
 
   return server;

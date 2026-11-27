@@ -41,7 +41,10 @@ export function createMcpRouter(prisma: PrismaClient): Hono {
   );
 
   app.all('/', async (c) => {
-    const server = createMcpServer(prisma);
+    const server = createMcpServer(prisma, {
+      ip: c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || 'unknown',
+      ua: c.req.header('user-agent') || '',
+    });
     // JSON responses (not SSE) so the reply is complete when handleRequest
     // returns and the transport can be closed straight after.
     const transport = new StreamableHTTPTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
