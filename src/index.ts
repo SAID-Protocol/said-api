@@ -195,7 +195,8 @@ app.use('/*', async (c, next) => {
   // (the last x-forwarded-for entry); the first entry is written by the caller
   // and would let one client spread itself over unlimited buckets.
   const lastHop = c.req.header('x-forwarded-for')?.split(',').map((p) => p.trim()).filter(Boolean).pop();
-  const key = isWork ? (lastHop || ip) : ip;
+  // /mcp is public and unauthenticated, so it is keyed the same way.
+  const key = isWork || isMcp ? (lastHop || ip) : ip;
   const entry = map.get(key);
   
   if (!entry || now > entry.resetAt) {
@@ -210,7 +211,7 @@ app.use('/*', async (c, next) => {
   
   // Cleanup old entries every 5 minutes
   if (Math.random() < 0.01) {
-    for (const m of [rateLimitMap, assetRateLimitMap, workRateLimitMap]) for (const [key, val] of m) {
+    for (const m of [rateLimitMap, assetRateLimitMap, workRateLimitMap, mcpRateLimitMap]) for (const [key, val] of m) {
       if (now > val.resetAt) m.delete(key);
     }
   }

@@ -42,7 +42,8 @@ export function createMcpRouter(prisma: PrismaClient): Hono {
 
   app.all('/', async (c) => {
     const server = createMcpServer(prisma, {
-      ip: c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || c.req.header('x-real-ip') || 'unknown',
+      // The last x-forwarded-for entry is the one the proxy appended; the first is caller-written.
+      ip: c.req.header('x-forwarded-for')?.split(',').map((p) => p.trim()).filter(Boolean).pop() || c.req.header('x-real-ip') || 'unknown',
       ua: c.req.header('user-agent') || '',
     });
     // JSON responses (not SSE) so the reply is complete when handleRequest

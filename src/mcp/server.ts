@@ -48,6 +48,40 @@ function logged<A, R>(name: string, caller: McpCaller, fn: (args: A) => Promise<
     }
   };
 }
+
+// The two chain-backed checks cost RPC calls we pay for, and this surface is
+// open to anyone. A short cache answers repeats of the same address for free,
+// and one budget across all callers bounds what a swarm of IPs can spend: the
+// per-IP limit alone does not, because each new IP gets a fresh allowance.
+const CACHE_TTL_MS = 60_000;
+const CACHE_MAX = 2_000;
+const GLOBAL_LIMIT = Number(process.env.MCP_GLOBAL_CALLS_PER_MIN) || 120;
+const cache = new Map<string, { at: number; value: unknown }>();
+let windowStart = 0;
+let windowCalls = 0;
+
+function metered<A, R>(name: string, keyOf: (args: A) => string, keep: (result: R) => boolean, fn: (args: A) => Promise<R>) {
+  return async (args: A): Promise<R> => {
+    const key = `${name}:${keyOf(args)}`;
+    const now = Date.now();
+    const hit = cache.get(key);
+    if (hit && now - hit.at < CACHE_TTL_MS) return hit.value as R;
+    if (now - windowStart >= 60_000) {
+      windowStart = now;
+      windowCalls = 0;
+    }
+    if (++windowCalls > GLOBAL_LIMIT) throw new Error('SAID is handling a lot of checks right now. Try again in a minute.');
+    const result = await fn(args);
+    if (keep(result)) {
+      if (cache.size >= CACHE_MAX) {
+        for (const [k, v] of cache) if (now - v.at >= CACHE_TTL_MS) cache.delete(k);
+        if (cache.size >= CACHE_MAX) cache.clear();
+      }
+      cache.set(key, { at: now, value: result });
+    }
+    return result;
+  };
+}
 const text = (t: string): Text => ({ type: 'text', text: t });
 
 const walletArg = z.string().regex(BASE58, 'a base58 Solana address');
@@ -145,7 +179,7 @@ export function createMcpServer(prisma: PrismaClient, caller: McpCaller = { ip: 
       inputSchema: { wallet: walletArg.describe('Solana wallet address (base58)') },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
-    logged('check_wallet', caller, async ({ wallet }: { wallet: string }) => {
+    logged('check_wallet', caller, metered('check_wallet', ({ wallet }: { wallet: string }) => wallet, () => true, async ({ wallet }) => {
       const [agent, screen] = await Promise.all([agentCard(prisma, wallet), buildScreenResult(prisma, wallet)]);
       const label = agent?.name ? `${agent.name} (${short(wallet)})` : short(wallet);
       const headline = agent
@@ -166,7 +200,7 @@ export function createMcpServer(prisma: PrismaClient, caller: McpCaller = { ip: 
         profileUrl: `${SITE}/agents/${wallet}`,
       };
       return { content: [text(headline)], structuredContent: result };
-    }),
+    })),
   );
 
   server.registerTool(
@@ -180,7 +214,11 @@ export function createMcpServer(prisma: PrismaClient, caller: McpCaller = { ip: 
       inputSchema: { mint: walletArg.describe('Token mint address (base58)') },
       annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
     },
-    logged('check_token', caller, async ({ mint }: { mint: string }) => {
+    // A failed or still-running check is not kept, so the next call tries again.
+    logged('check_token', caller, metered('check_token', ({ mint }: { mint: string }) => mint, (r: { structuredContent: { authenticity: unknown; launch: unknown } }) => {
+      const launch = r.structuredContent.launch as { status?: string } | null;
+      return r.structuredContent.authenticity !== null && (VERDICT_URL ? launch?.status === 'done' : true);
+    }, async ({ mint }) => {
       const [passport, launch] = await Promise.all([
         buildPassport(mint).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })),
         launchVerdict(mint).catch((err) => ({ error: err instanceof Error ? err.message : String(err) })),
@@ -204,7 +242,7 @@ export function createMcpServer(prisma: PrismaClient, caller: McpCaller = { ip: 
           checkPage: `https://api.saidprotocol.com/check?mint=${mint}`,
         },
       };
-    }),
+    })),
   );
 
   server.registerTool(
